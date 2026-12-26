@@ -52,7 +52,7 @@ namespace FaceLab
 	void                        LoadConfig();
 	bool                        SaveConfig();
 
-	std::string TargetName();
+	std::string LookedAtName();  // the actor last looked at, whichever target is selected
 	RE::Actor*  TargetActor();  // main thread
 	// The extra morph names of the target's head, read on the game thread and handed over here (the menu runs on another thread). Ask often; it refreshes about once a second.
 	struct ExtraName

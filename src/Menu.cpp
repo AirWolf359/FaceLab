@@ -121,8 +121,8 @@ namespace FaceLab::Menu
 			G::SameLine();
 			save |= RadioButton("The actor I last looked at", &s.target, 1);
 			G::SameLine();
-			const std::string tn = TargetName();
-			TextCol(kGood, "%s", Loc::T(tn.c_str()));
+			const std::string tn = LookedAtName();  // always shown, so it can be checked before it is selected; green = the selected target
+			TextCol(s.target == 1 ? kGood : G::ImVec4{ 0.65f, 0.65f, 0.65f, 1.0f }, "%s", Loc::T(tn.c_str()));
 			Tip("Close this menu, look at an NPC for a moment, then open it again: the name appears here.");
 
 			SeparatorText("Fade");
@@ -666,6 +666,13 @@ namespace FaceLab::Menu
 			BindRow("Tongue: gamepad button", "The gamepad button that toggles the tongue.", Input::Capture::TonguePadKey, s.tPadKey, true, true);
 			BindRow("Tongue: gamepad modifier", "Optional: this button must be HELD when you press the button above.", Input::Capture::TonguePadMod, s.tPadMod, true, true);
 		}
+	}
+
+	// is a menu framework window taking the player's attention?
+	bool IsOpen()
+	{
+		static const bool installed = SKSEMenuFramework::IsInstalled();
+		return installed && SKSEMenuFramework::IsAnyBlockingWindowOpened();
 	}
 
 	void Register()

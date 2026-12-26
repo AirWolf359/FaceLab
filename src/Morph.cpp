@@ -1824,7 +1824,8 @@ void AfterFaceUpdate(RE::BSFaceGenNiNode* self)
 	void StartFrameLoop()
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_BSFaceGenNiNode[0] };
-		FaceUpdateHook::func = vtbl.write_vfunc(0x2C, FaceUpdateHook::thunk);
+		// Skyrim VR's NiAVObject has one more virtual function before this one, so UpdateDownwardPass sits one slot later there
+		FaceUpdateHook::func = vtbl.write_vfunc(REL::Module::IsVR() ? 0x2D : 0x2C, FaceUpdateHook::thunk);
 		logger::info("Morph: hooked BSFaceGenNiNode::UpdateDownwardPass");
 		std::thread([]() {
 			for (;;) {
