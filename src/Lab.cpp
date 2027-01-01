@@ -9,9 +9,15 @@
 
 #include <Windows.h>
 #include <psapi.h>
+#include <algorithm>
 #include <atomic>
 #include <fstream>
 #include <set>
+
+namespace FaceLab::Menu
+{
+	bool IsOpen();
+}
 
 namespace FaceLab
 {
@@ -265,11 +271,8 @@ namespace FaceLab
 		return true;
 	}
 
-	std::string TargetName()
+	std::string LookedAtName()
 	{
-		if (GetSettings().target == 0) {
-			return "the player";
-		}
 		std::lock_guard lk(g_mx);
 		return g_crossName;
 	}
@@ -547,6 +550,93 @@ namespace FaceLab
 		SaveConfig();
 	}
 
+	namespace
+	{
+		// Skyrim VR has no crosshair: the game's own pick follows the controllers. What stands for "the actor I look at" there is the headset: the loaded actor whose head is
+		// closest to the middle of the view and in line of sight.
+		constexpr float kGazeRange = 2048.0f;   // game units, about 29 m
+		constexpr float kGazeCos = 0.98481f;    // cos(10 degrees): how far from the middle of the view a head may be
+		constexpr float kGazeNear = 25.0f;      // game units: close up, 10 degrees is less than a face, so a head this near the line of view counts too
+
+		RE::NiPointer<RE::Actor> HeadsetTarget()
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* lists = RE::ProcessLists::GetSingleton();
+			auto* nodes = player ? player->GetVRNodeData() : nullptr;
+			auto* hmd = nodes ? nodes->HmdNode.get() : nullptr;
+			if (!hmd || !lists || !player->Is3DLoaded()) {
+				return nullptr;
+			}
+			const RE::NiPoint3 eye = hmd->world.translate;
+			RE::NiPoint3       fwd = hmd->world.rotate.GetVectorY();
+			if (!(fwd.Unitize() > 0.01f)) {
+				return nullptr;
+			}
+			static const RE::BSFixedString headName("NPC Head [Head]");
+
+			std::vector<std::pair<float, RE::NiPointer<RE::Actor>>> seen;  // cosine of the angle to the middle of the view
+			for (const auto& h : lists->highActorHandles) {
+				auto a = h.get();
+				if (!a || a->IsPlayerRef() || !a->Is3DLoaded()) {
+					continue;
+				}
+				auto* root = a->Get3D();
+				auto* head = root ? root->GetObjectByName(headName) : nullptr;
+				if (!head) {
+					continue;  // no humanoid head: nothing FaceLab could move
+				}
+				const RE::NiPoint3 to = head->world.translate - eye;
+				const float        dist = to.Length();
+				const float        along = to.Dot(fwd);
+				if (dist < 1.0f || dist > kGazeRange || along <= 0.0f) {
+					continue;
+				}
+				const float c = along / dist;
+				const float off = std::sqrt(std::max(0.0f, dist * dist - along * along));
+				if (c >= kGazeCos || off <= kGazeNear) {
+					seen.emplace_back(c, std::move(a));
+				}
+			}
+			std::ranges::sort(seen, [](const auto& l, const auto& r) { return l.first > r.first; });
+			for (auto& [c, a] : seen) {
+				bool unk = false;
+				if (player->HasLineOfSight(a.get(), unk)) {
+					return a;
+				}
+			}
+			if (!seen.empty()) {  // tells "nobody there" from "the line of sight check said no" in a log
+				static RE::FormID told = 0;
+				if (const auto id = seen.front().second->GetFormID(); id != told) {
+					told = id;
+					logger::info("Target: {} ({:08X}) is in the middle of the view but not in line of sight", seen.front().second->GetDisplayFullName(), id);
+				}
+			}
+			return nullptr;
+		}
+
+		// the actor the player looks at right now, or none. Game thread.
+		RE::NiPointer<RE::Actor> LookedAt()
+		{
+			if (REL::Module::IsVR()) {
+				static RE::FormID last = 0;
+				auto*             ui = RE::UI::GetSingleton();
+				if (Menu::IsOpen() || (ui && ui->GameIsPaused())) {  // looking at a menu panel must not pick whoever stands behind it
+					last = 0;
+					return nullptr;
+				}
+				auto       a = HeadsetTarget();
+				const auto id = a ? a->GetFormID() : 0;
+				const bool steady = id != 0 && id == last;  // two looks in a row: a head swept past does not count
+				last = id;
+				return steady ? a : nullptr;
+			}
+			auto* pick = RE::CrosshairPickData::GetSingleton();
+			auto  ref = pick ? pick->GetActiveTarget().get() : nullptr;
+			auto* a = ref ? ref->As<RE::Actor>() : nullptr;
+			return RE::NiPointer<RE::Actor>(a && !a->IsPlayerRef() ? a : nullptr);
+		}
+	}
+
 	void StartCrosshairWatch()
 	{
 		std::thread([]() {
@@ -582,15 +672,14 @@ namespace FaceLab
 					SetTongue(false);
 				}
 				SKSE::GetTaskInterface()->AddTask([]() {
-					if (auto* pick = RE::CrosshairPickData::GetSingleton()) {
-						if (auto ref = pick->target.get()) {
-							if (auto* a = ref->As<RE::Actor>(); a && !a->IsPlayerRef()) {
-								std::lock_guard lk(g_mx);
-								g_cross = a->GetHandle();
-								g_crossId = a->GetFormID();
-								g_crossName = a->GetDisplayFullName();
-							}
+					if (const auto a = LookedAt()) {
+						if (g_crossId.load() != a->GetFormID()) {
+							logger::info("Target: now looking at {} ({:08X})", a->GetDisplayFullName(), a->GetFormID());
 						}
+						std::lock_guard lk(g_mx);
+						g_cross = a->GetHandle();
+						g_crossId = a->GetFormID();
+						g_crossName = a->GetDisplayFullName();
 					}
 				});
 			}
