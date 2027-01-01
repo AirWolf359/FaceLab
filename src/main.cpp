@@ -54,7 +54,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = []() {
 	SKSE::PluginVersionData v{};
-	v.PluginVersion({ 0, 2, 5, 0 });
+	v.PluginVersion({ FACELAB_VERSION_NUMBERS });
 	v.PluginName("FaceLab");
 	v.AuthorName("Bolescothegoat");
 	v.UsesAddressLibrary();
@@ -69,7 +69,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 {
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "FaceLab";
-	a_info->version = REL::Version(0, 2, 5, 0).pack();
+	a_info->version = REL::Version(FACELAB_VERSION_NUMBERS).pack();
 	return true;
 }
 
@@ -77,7 +77,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	InitLogging();
 	SKSE::Init(a_skse);
-	logger::info("FaceLab 0.2.5 loaded, runtime {}", REL::Module::get().version().string());
+	logger::info("FaceLab " FACELAB_VERSION_STRING " loaded, runtime {}", REL::Module::get().version().string());
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	SKSE::GetPapyrusInterface()->Register(FaceLab::Api::RegisterPapyrus);
 	return true;
