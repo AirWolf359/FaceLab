@@ -1,0 +1,57 @@
+# Push a tag such as v0.2.5.1 to build that version and publish it as a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish again (e.g. v0.2.5.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+  publish:
+    needs: build
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Also stops one of the original author's own tags (v0.2.5) from becoming a release here
+      - name: Check that the tag matches the version
+        shell: pwsh
+        run: if ($env:TAG -ne "v$env:VERSION") { throw "Tag $env:TAG does not match version $env:VERSION in CMakeLists.txt" }
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          $mod = "FaceLab.VR.$env:VERSION.zip"
+          $symbols = "FaceLab.VR.$env:VERSION.pdb.zip"
+          Compress-Archive files/FaceLab-VR/* $mod
+          Compress-Archive files/FaceLab-VR-symbols/* $symbols
+          Get-FileHash $mod, $symbols | Format-Table Hash, Path -AutoSize
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $mod $symbols --clobber
+          } else {
+            gh release create $env:TAG $mod $symbols --verify-tag --title "FaceLab VR $env:VERSION" --generate-notes
+          }
+          if ($LASTEXITCODE) { exit 1 }

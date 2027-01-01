@@ -1,0 +1,130 @@
+# Builds the DLL (one for SE, AE and VR), checks it and packs the mod zip, on every pull request and every push to main.
+# release.yml calls this same workflow, so a release is built exactly like a pull request.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Tag to build"
+        required: true
+        type: string
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: SE, AE and VR
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      SMF_COMMIT: a63fb6c8e40cd12e9f835c731db8703f84a5c564
+      SMF_SHA256: d8b810bf607e15092d832e539474733f43a3abd02b92c56985b8f5925922d4ba
+      COMMONLIB_COMMIT: 8eaddedd1542290701ccb0e9e88b2af8b3cea597
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -notmatch 'project\(FaceLab VERSION (\d+\.\d+\.\d+)') { throw "No version in CMakeLists.txt" }
+          $base = $Matches[1]
+          if ($cmake -notmatch 'set\(FACELAB_VERSION_BUILD (\d+)\)') { throw "No FACELAB_VERSION_BUILD in CMakeLists.txt" }
+          "version=$base.$($Matches[1])" >> $env:GITHUB_OUTPUT
+
+      # The compiler, CMake's Ninja generator and dumpbin need the Visual Studio environment
+      - name: Set up MSVC
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio not found" }
+          & cmd /s /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -host_arch=x64 -no_logo && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ($name -and $value) { Add-Content $env:GITHUB_ENV "$name=$value" }
+          }
+
+      - name: Get CommonLibSSE-NG v15.5.0
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v15.5.0 --recurse-submodules --shallow-submodules https://github.com/alandtse/CommonLibSSE-NG "$env:RUNNER_TEMP\clib"
+          if ($LASTEXITCODE) { exit 1 }
+          if ((git -C "$env:RUNNER_TEMP\clib" rev-parse HEAD) -ne $env:COMMONLIB_COMMIT) { throw "v15.5.0 is not the expected commit" }
+
+      # Not redistributable with the source (see BUILDING.md), so it is fetched at a fixed commit
+      - name: Get SKSEMenuFramework.h
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/QTR-Modding/SKSE-Menu-Framework-3/$env:SMF_COMMIT/resources/SKSEMenuFramework.h" -OutFile src/SKSEMenuFramework.h
+          if ((Get-FileHash src/SKSEMenuFramework.h).Hash -ne $env:SMF_SHA256) { throw "SKSEMenuFramework.h is not the expected file" }
+
+      - name: Cache vcpkg packages
+        uses: actions/cache@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-x64-windows-static-md-${{ hashFiles('vcpkg.json') }}
+
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          $env:VCPKG_DEFAULT_BINARY_CACHE = "$env:GITHUB_WORKSPACE\vcpkg-cache"
+          $env:COMMONLIB_SSE_FOLDER = "$env:RUNNER_TEMP\clib"
+          cmake --preset release
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build --preset release --parallel
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Check the DLL
+        shell: pwsh
+        run: ./.github/check-dll.ps1 -Dll dist/SKSE/Plugins/FaceLab.dll -Version '${{ steps.version.outputs.version }}'
+
+      # They need real head meshes to run, which cannot be shipped here, so this only checks that they still compile
+      - name: Compile the test programs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/tests | Out-Null
+          foreach ($t in 'tri_test', 'family_test', 'mouth_cmp') {
+            cl /nologo /std:c++latest /EHsc /O2 /I src "tests/$t.cpp" src/FamilyLoad.cpp src/Families.cpp src/TriFile.cpp /Fobuild/tests/ "/Febuild/tests/$t.exe"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+
+      # Only the DLL: it goes on top of the original mod, which has the scripts and guides
+      - name: Pack the mod
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/SKSE/Plugins, package/FaceLabVR, symbols | Out-Null
+          Copy-Item dist/SKSE/Plugins/FaceLab.dll package/SKSE/Plugins/ -ErrorAction Stop
+          Copy-Item LICENSE package/FaceLabVR/LICENSE.txt -ErrorAction Stop
+          Copy-Item THIRD_PARTY_NOTICES.txt package/FaceLabVR/ -ErrorAction Stop
+          "Source: https://github.com/$env:GITHUB_REPOSITORY/tree/$(git rev-parse HEAD)" | Set-Content package/FaceLabVR/SOURCE.txt
+          Copy-Item dist/SKSE/Plugins/FaceLab.pdb symbols/ -ErrorAction Stop
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FaceLab-VR
+          path: package
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FaceLab-VR-symbols
+          path: symbols
+          if-no-files-found: error
+          retention-days: 14
